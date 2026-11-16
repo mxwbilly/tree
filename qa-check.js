@@ -6,7 +6,7 @@ const path = require('path');
 const rootDir = __dirname;
 const mode = process.argv.includes('--dist') ? 'dist' : 'source';
 const siteDir = mode === 'dist' ? path.join(rootDir, 'dist') : rootDir;
-const ignoredDirectories = new Set(['.git', '.wrangler', '.wrangler-config', 'node_modules', 'dist', '_candidates', '_originals']);
+const ignoredDirectories = new Set(['.git', '.wrangler', '.wrangler-config', 'node_modules', 'dist', '_candidates', '_originals', '.workbuddy']);
 const ignoredFiles = new Set(['candidate-preview.html']);
 const requiredMetaPatterns = [
     { name: 'meta description', regex: /<meta\s+name=["']description["']/i },

@@ -15,6 +15,35 @@ const CRAWLER_PATTERNS = [
   'crawler', 'spider', 'bot/'
 ];
 
+// 行为特征阈值：伪装正常 UA 的爬虫无法靠 UA 关键字识别，需结合访问频率判定。
+// 真人正常浏览不会达到此频率（同 IP 5 分钟内 ≥20 次，或 1 秒内 ≥10 个不同页面）。
+const RATE_WINDOW_MINUTES = 5;
+const RATE_LIMIT_HITS = 20;
+const BURST_WINDOW_SECONDS = 1;
+const BURST_LIMIT_URLS = 10;
+
+// 判定某 IP 是否达到爬虫行为阈值（用于无法从 UA 识别的伪装爬虫）
+async function isBehavioralCrawler(env, ip) {
+  try {
+    // 5 分钟窗口内总请求量
+    const rate = await env.DB.prepare(
+      "SELECT COUNT(*) AS c FROM visits WHERE ip = ? AND created_at >= datetime('now', ?)"
+    ).bind(ip, `-${RATE_WINDOW_MINUTES} minutes`).first();
+    if (rate && Number(rate.c) >= RATE_LIMIT_HITS) return true;
+
+    // 1 秒窗口内不同路径数（秒级连扫特征）
+    const burst = await env.DB.prepare(
+      "SELECT COUNT(DISTINCT path) AS c FROM visits WHERE ip = ? AND created_at >= datetime('now', ?)"
+    ).bind(ip, `-${BURST_WINDOW_SECONDS} seconds`).first();
+    if (burst && Number(burst.c) >= BURST_LIMIT_URLS) return true;
+
+    return false;
+  } catch (error) {
+    console.error('[middleware] behavior crawler check failed:', error);
+    return false;
+  }
+}
+
 // 需要记录的页面类型（首页、产品详情页、文章页），避免记录静态资源与内部 API 请求
 function shouldTrack(pathname) {
   const p = pathname.toLowerCase();
@@ -33,7 +62,7 @@ function detectCrawler(userAgent) {
   return CRAWLER_PATTERNS.some((pattern) => ua.includes(pattern)) ? 1 : 0;
 }
 
-function recordVisit(env, request) {
+async function recordVisit(env, request) {
   try {
     const url = new URL(request.url);
     const ip = (request.headers.get('CF-Connecting-IP') || '').trim();
@@ -42,8 +71,13 @@ function recordVisit(env, request) {
     const userAgent = (request.headers.get('User-Agent') || '').slice(0, MAX_UA_LENGTH);
     const country = (request.headers.get('CF-IPCountry') || '').trim().slice(0, 8);
     const path = url.pathname.slice(0, MAX_PATH_LENGTH);
-    const isCrawler = detectCrawler(userAgent);
     const now = new Date().toISOString();
+
+    // 优先用 UA 关键字判定；无法识别时再结合行为频率判定（拦截伪装 UA 的爬虫）
+    let isCrawler = detectCrawler(userAgent);
+    if (!isCrawler) {
+      isCrawler = (await isBehavioralCrawler(env, ip)) ? 1 : 0;
+    }
 
     return env.DB.prepare(
       'INSERT INTO visits (id, ip, path, country, user_agent, is_crawler, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'

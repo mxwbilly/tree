@@ -32,8 +32,26 @@ document.addEventListener('DOMContentLoaded', async function () {
         }
     };
 
+    // 客户端爬虫检测：声明了身份的爬虫直接跳过 GA4 上报，避免污染活跃用户/会话等指标。
+    // 注意：伪装正常 UA 的爬虫无法在前端可靠识别，需依赖后端 visits 行为判定 + GA4 后台「排除机器人流量」开关。
+    const CRAWLER_UA_PATTERNS = [
+        'googlebot', 'bingbot', 'baiduspider', 'yandex', 'duckduckbot',
+        'slurp', 'facebookexternalhit', 'twitterbot', 'bytespider', 'ahrefsbot',
+        'semrushbot', 'mj12bot', 'dotbot', 'petalbot', 'sogou', '360spider',
+        'gptbot', 'claudebot', 'oai-searchbot', 'perplexitybot', 'crawler', 'spider', 'bot'
+    ];
+    function isCrawlerUa() {
+        const ua = String(navigator.userAgent || '').toLowerCase();
+        return CRAWLER_UA_PATTERNS.some((p) => ua.includes(p));
+    }
+
     function initGa4(measurementId) {
         if (!measurementId) {
+            return;
+        }
+
+        // 声明身份的爬虫不加载 GA4，避免污染统计数据
+        if (isCrawlerUa()) {
             return;
         }
 
