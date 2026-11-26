@@ -547,6 +547,36 @@
         .inquiry-followup-composer label { font-size: 14px; font-weight: 600; color: #0f172a; }
         .inquiry-followup-composer textarea { min-height: 88px; }
         .inquiry-followup-composer button { justify-self: start; }
+        /* 询盘跟进富时间线：状态进度 + 渠道徽章 + 收发方向 + 折叠正文 */
+        .tl-progress { display: flex; align-items: center; flex-wrap: wrap; margin: 0 0 14px; }
+        .tl-step { display: inline-flex; align-items: center; padding: 4px 10px; border: 1px solid #d8e2da; border-radius: 999px; background: #fff; color: #64748b; font-size: 12px; white-space: nowrap; }
+        .tl-step.done { background: #e8f5ec; border-color: #b7e0c4; color: #15803d; }
+        .tl-step.active { background: #16a34a; border-color: #16a34a; color: #fff; font-weight: 600; }
+        .tl-step.lost { background: #fee2e2; border-color: #fca5a5; color: #b91c1c; }
+        .tl-step-connector { width: 18px; height: 1px; background: #cbd5e1; }
+        .tl-list { max-height: 260px; padding: 4px 0; border-radius: 8px; }
+        .tl-item { position: relative; padding: 10px 14px 10px 34px; }
+        .tl-item + .tl-item { border-top: 1px solid #f1f5f9; }
+        .tl-dot { position: absolute; left: 15px; top: 16px; width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; box-shadow: 0 0 0 3px #f1f5f9; }
+        .tl-channel-note .tl-dot { background: #64748b; }
+        .tl-channel-email .tl-dot { background: #2563eb; }
+        .tl-channel-whatsapp .tl-dot { background: #16a34a; }
+        .tl-channel-phone .tl-dot { background: #d97706; }
+        .tl-entry { min-width: 0; }
+        .tl-entry-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .tl-channel { display: inline-block; padding: 2px 8px; border-radius: 4px; background: #f1f5f9; color: #475569; font-size: 11px; font-weight: 600; }
+        .tl-channel-email .tl-channel { background: #dbeafe; color: #1d4ed8; }
+        .tl-channel-whatsapp .tl-channel { background: #dcfce7; color: #15803d; }
+        .tl-channel-phone .tl-channel { background: #fef3c7; color: #b45309; }
+        .tl-meta { color: #94a3b8; font-size: 12px; }
+        .tl-subject { margin-top: 5px; color: #334155; font-size: 13px; font-weight: 600; }
+        .tl-note { margin-top: 5px; color: #475569; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+        .tl-body { margin-top: 6px; }
+        .tl-body summary { cursor: pointer; color: #2563eb; font-size: 12px; }
+        .tl-body-text { margin-top: 6px; padding: 8px 10px; border-radius: 5px; background: #f8fafc; color: #475569; font-size: 12px; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; }
+        .tl-empty { color: #94a3b8; font-size: 13px; }
+        .inquiry-followup-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .inquiry-followup-composer input[type="text"] { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; }
         .detail-box .toolbar { display: flex; flex-wrap: wrap; gap: 10px; }
         .detail-box .toolbar input, .detail-box .toolbar select { flex: 1 1 180px; min-width: 0; max-width: 320px; }
         .detail-box .toolbar button { width: auto; min-width: 0; max-width: none; align-self: center; }
@@ -638,13 +668,15 @@
             font-size: 14px;
         }
         .checkbox-field input { width: 18px; height: 18px; padding: 0; accent-color: #16a34a; }
-        .line-row {
+        .line-row, .line-header {
             display: grid;
-            grid-template-columns: 2fr 1fr 1fr auto;
+            grid-template-columns: 2fr 0.8fr 0.8fr 1.2fr 1.8fr auto;
             gap: 8px;
-            margin-bottom: 8px;
             align-items: center;
         }
+        .line-unit-cost { font-size: 12px; line-height: 1.35; color: #334155; }
+        .line-row { margin-bottom: 8px; }
+        .line-header { margin-bottom: 4px; color: #475569; font-size: 12px; font-weight: 700; }
         .quote-source-context {
             display: flex;
             align-items: center;
@@ -1206,13 +1238,13 @@
             </div>
             <form id="orderForm" class="erp-form" style="grid-template-columns: repeat(auto-fit, minmax(180px,1fr));align-items:end;">
                 <input id="orderInquiryIdInput" type="hidden">
-                <input id="orderCustomerSearchInput" type="text" placeholder="搜索客户（姓名/邮箱/公司）">
-                <select id="orderCustomerSelect" required><option value="">选择客户</option></select>
-                <input id="orderCustomerEmail" type="email" placeholder="收件邮箱将随客户自动带出" readonly aria-label="报价收件邮箱">
-                <input id="orderCurrencyInput" type="text" value="USD" maxlength="3" placeholder="币种">
+                <div class="field-stack"><label for="orderCustomerSearchInput">搜索客户</label><input id="orderCustomerSearchInput" type="text" placeholder="姓名/邮箱/公司"></div>
+                <div class="field-stack"><label for="orderCustomerSelect">选择客户</label><select id="orderCustomerSelect" required><option value="">选择客户</option></select></div>
+                <div class="field-stack"><label for="orderCustomerEmail">收件邮箱</label><input id="orderCustomerEmail" type="email" placeholder="随客户自动带出" readonly aria-label="报价收件邮箱"></div>
+                <div class="field-stack"><label for="orderCurrencyInput">币种</label><input id="orderCurrencyInput" type="text" value="USD" maxlength="3" placeholder="USD"></div>
                 <div class="field-stack"><label for="orderQuoteValidDaysInput">报价有效期（天）</label><input id="orderQuoteValidDaysInput" type="number" min="1" max="365" value="30"></div>
                 <div class="field-stack"><label for="orderExpectedDeliveryInput">约定交期</label><input id="orderExpectedDeliveryInput" type="date"></div>
-                <select id="orderIncotermInput" aria-label="贸易条款">
+                <div class="field-stack"><label for="orderIncotermInput">贸易条款</label><select id="orderIncotermInput" aria-label="贸易条款">
                     <option value="">选择贸易条款</option>
                     <option value="EXW">EXW - Ex Works</option>
                     <option value="FCA">FCA - Free Carrier</option>
@@ -1221,15 +1253,27 @@
                     <option value="CIF">CIF - Cost, Insurance and Freight</option>
                     <option value="DAP">DAP - Delivered at Place</option>
                     <option value="DDP">DDP - Delivered Duty Paid</option>
-                </select>
-                <textarea id="orderNotesInput" rows="1" placeholder="报价说明：包装、交期、付款条件等（可选）"></textarea>
+                </select></div>
             </form>
+            <div class="quote-charges" id="quoteChargesBox" style="margin:10px 0;padding:10px 12px;border:1px dashed #d1d5db;border-radius:8px;background:#fafafa;">
+                <div style="font-size:13px;font-weight:600;color:#555;margin-bottom:8px;">报价费用（货代报价）<span class="muted" id="quoteChargesHint" style="font-weight:400;margin-left:8px;"></span></div>
+                <div id="quoteFreightItemsList" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;"></div>
+                <div class="muted" id="quoteChargesPreview" style="font-size:12px;margin-top:6px;"></div>
+            </div>
+            <div class="line-header">
+                <span>产品</span>
+                <span>数量</span>
+                <span id="unitPriceHeader">单价</span>
+                <span>单个产品价格（含国内费用）</span>
+                <span>规格（材质/尺寸/颜色）</span>
+                <span></span>
+            </div>
             <div id="orderLinesContainer"></div>
             <div class="toolbar">
                 <button id="addOrderLineBtn" type="button" class="btn-outline">+ 添加产品行</button>
                 <button id="createOrderBtn" type="button">创建所选产品报价</button>
                 <span id="createOrderBtnHint" class="customs-warning hidden" style="font-size:13px;"></span>
-                <span class="muted" id="orderTotalPreview"></span>
+                <div id="orderTotalPreview" style="flex-basis:100%;display:flex;flex-wrap:wrap;gap:18px;font-size:13px;color:#475569;margin-top:2px;"></div>
             </div>
             </div>
             <h3 style="margin:0 0 10px;">报价与单据记录</h3>

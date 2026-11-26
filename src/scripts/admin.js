@@ -222,18 +222,6 @@ function getInquirySla(item) {
     };
 }
 
-function buildReminderMessage(item) {
-    const rfq = getRfqCompleteness(item);
-    const buyer = item?.contact?.name || '您好';
-    if (!Array.isArray(rfq.missingFields) || rfq.missingFields.length === 0) {
-        return `${buyer}，您好！当前询盘信息已经很完整，我们可直接进入报价与打样安排。若您有目标上架时间或包装细节更新，也欢迎补充。`;
-    }
-    const missingText = rfq.missingFields
-        .map((field) => rfqFieldLabelMap[field] || field)
-        .join('、');
-    return `${buyer}，您好！为更快给您准确报价，请补充以下信息：${missingText}。收到后我们将在工作时间内优先处理并回复完整方案。`;
-}
-
 const adminErrorTranslations = {
     'Payment amount exceeds the order total.': '本次收款金额超过订单总额，请检查到账金额。',
     'Payment amount must be greater than zero.': '到账金额必须大于 0。',
@@ -379,13 +367,62 @@ function renderRows(items) {
     }).join('');
 }
 
+const timelineChannelMeta = {
+    note: { label: '备注', cls: 'tl-channel-note' },
+    email: { label: '邮件', cls: 'tl-channel-email' },
+    whatsapp: { label: 'WhatsApp', cls: 'tl-channel-whatsapp' },
+    phone: { label: '电话', cls: 'tl-channel-phone' },
+    system: { label: '系统', cls: 'tl-channel-system' }
+};
+
+const timelineDirectionLabels = {
+    internal: '内部',
+    out: '发给客户',
+    in: '客户回复'
+};
+
 function renderInquiryTimeline(item) {
     const timeline = Array.isArray(item.timeline) ? [...item.timeline] : [];
     const sorted = timeline.sort((a, b) => new Date(b.at) - new Date(a.at));
-    const items = sorted.length
-        ? sorted.map((entry) => `<li><strong>${escapeHtml(entry.type || 'event')}</strong> · ${new Date(entry.at).toLocaleString()}<br>${escapeHtml(entry.note || '')}</li>`).join('')
-        : '<li>暂无跟进记录</li>';
-    return `<ul class="timeline-list inquiry-followup-list">${items}</ul>`;
+
+    const statusOrder = ['new', 'contacted', 'quoted', 'won'];
+    const currentStatus = String(item.status || 'new');
+    const currentIndex = statusOrder.indexOf(currentStatus);
+    const progressHtml = statusOrder.map((key, index) => {
+        const state = currentStatus === 'lost' ? '' : (index < currentIndex ? 'done' : (index === currentIndex ? 'active' : ''));
+        return `${index ? '<span class="tl-step-connector"></span>' : ''}<span class="tl-step ${state}">${escapeHtml(getStatusLabel(key))}</span>`;
+    }).join('') + (currentStatus === 'lost' ? '<span class="tl-step lost">已流失</span>' : '');
+
+    const itemsHtml = sorted.length
+        ? sorted.map((entry) => {
+            const type = String(entry.type || '');
+            const rawChannel = String(entry.channel || '');
+            const channelKey = rawChannel || (['created', 'priority', 'quote', 'status'].includes(type) ? 'system' : 'note');
+            const meta = timelineChannelMeta[channelKey] || timelineChannelMeta.note;
+            const directionKey = timelineDirectionLabels[entry.direction] ? entry.direction : 'internal';
+            const when = entry.at ? new Date(entry.at).toLocaleString() : '';
+            const actor = entry.actorId ? getUserName(entry.actorId) : '';
+            const metaText = [timelineDirectionLabels[directionKey], actor, when].filter(Boolean).join(' · ');
+            const subjectHtml = entry.subject ? `<div class="tl-subject">主题：${escapeHtml(entry.subject)}</div>` : '';
+            const noteHtml = entry.note ? `<div class="tl-note">${escapeHtml(entry.note)}</div>` : '';
+            const bodyHtml = entry.body
+                ? `<details class="tl-body"><summary>查看正文</summary><div class="tl-body-text">${escapeHtml(entry.body)}</div></details>`
+                : '';
+            return `<li class="tl-item ${meta.cls}">
+                <span class="tl-dot"></span>
+                <div class="tl-entry">
+                    <div class="tl-entry-head">
+                        <span class="tl-channel">${meta.label}</span>
+                        <span class="tl-meta">${escapeHtml(metaText)}</span>
+                    </div>
+                    ${subjectHtml}${noteHtml}${bodyHtml}
+                </div>
+            </li>`;
+        }).join('')
+        : '<li class="tl-item tl-empty"><div class="tl-entry">暂无跟进记录</div></li>';
+
+    return `<div class="tl-progress">${progressHtml}</div>
+        <ul class="timeline-list inquiry-followup-list tl-list">${itemsHtml}</ul>`;
 }
 
 function setSelectedInquiry(item) {
@@ -436,11 +473,6 @@ function renderInquiryDetail(item) {
                         <p style="white-space:pre-wrap;">${escapeHtml(item.message || '未填写需求说明。')}</p>
                         <h4>待补充信息</h4>
                         <ul class="timeline-list" style="max-height:120px;">${missingFields}</ul>
-                        <div class="toolbar" style="margin-top:12px;">
-                            <button type="button" class="btn-compact btn-outline" data-role="build-reminder" data-id="${item.id}">生成补全提醒</button>
-                            <button type="button" class="btn-compact btn-outline" data-role="copy-reminder" data-id="${item.id}">复制提醒文案</button>
-                        </div>
-                        <textarea data-role="reminder-preview" data-id="${item.id}" placeholder="这里会生成针对缺失字段的客户补全提醒文案..." style="min-height:80px;"></textarea>
                     </div>
                     <div class="inquiry-record-section">
                         <h4>最新报价</h4>
@@ -452,9 +484,23 @@ function renderInquiryDetail(item) {
                     <h4>跟进记录</h4>
                     ${renderInquiryTimeline(item)}
                     <div class="inquiry-followup-composer">
-                        <label for="detailNote-${escapeHtml(item.id)}">新增跟进备注</label>
-                        <textarea id="detailNote-${escapeHtml(item.id)}" data-role="detail-note" data-id="${item.id}" placeholder="填写电话沟通结论、报价进展、下一步计划..."></textarea>
-                        <button type="button" class="btn-compact" data-role="add-note" data-id="${item.id}">添加备注</button>
+                        <label>新增跟进记录</label>
+                        <div class="inquiry-followup-fields">
+                            <select data-role="detail-channel" data-id="${item.id}" title="沟通渠道">
+                                <option value="note">备注</option>
+                                <option value="email">邮件</option>
+                                <option value="whatsapp">WhatsApp</option>
+                                <option value="phone">电话</option>
+                            </select>
+                            <select data-role="detail-direction" data-id="${item.id}" title="收发方向">
+                                <option value="internal">内部记录</option>
+                                <option value="out">发给客户</option>
+                                <option value="in">客户回复</option>
+                            </select>
+                        </div>
+                        <input type="text" data-role="detail-subject" data-id="${item.id}" placeholder="主题（选填，邮件建议填写）">
+                        <textarea id="detailNote-${escapeHtml(item.id)}" data-role="detail-note" data-id="${item.id}" placeholder="填写沟通内容、邮件正文、报价进展、下一步计划..."></textarea>
+                        <button type="button" class="btn-compact" data-role="add-note" data-id="${item.id}">添加记录</button>
                     </div>
                 </section>
             </section>
@@ -819,41 +865,24 @@ inquiryRows?.addEventListener('click', async (event) => {
         return;
     }
 
-    if (role === 'build-reminder') {
-        const input = inquiryRows.querySelector(`textarea[data-role="reminder-preview"][data-id="${inquiryId}"]`);
-        const item = selectedInquiryId === inquiryId ? selectedInquiry : null;
-        if (input && item) input.value = buildReminderMessage(item);
-        return;
-    }
-
-    if (role === 'copy-reminder') {
-        const input = inquiryRows.querySelector(`textarea[data-role="reminder-preview"][data-id="${inquiryId}"]`);
-        const text = input?.value.trim();
-        if (!text) {
-            alert('请先生成提醒文案。');
-            return;
-        }
-        try {
-            await navigator.clipboard.writeText(text);
-            alert('提醒文案已复制。');
-        } catch {
-            input.focus();
-            input.select();
-            alert('自动复制失败，已选中文案，请手动复制。');
-        }
-        return;
-    }
-
     if (role === 'add-note') {
         const input = inquiryRows.querySelector(`textarea[data-role="detail-note"][data-id="${inquiryId}"]`);
         const note = input?.value.trim();
         if (!note) {
-            alert('请先输入备注内容。');
+            alert('请先输入记录内容。');
             return;
         }
+        const channelSelect = inquiryRows.querySelector(`select[data-role="detail-channel"][data-id="${inquiryId}"]`);
+        const directionSelect = inquiryRows.querySelector(`select[data-role="detail-direction"][data-id="${inquiryId}"]`);
+        const subjectInput = inquiryRows.querySelector(`input[data-role="detail-subject"][data-id="${inquiryId}"]`);
         target.setAttribute('disabled', 'disabled');
         try {
-            await patchInquiry(inquiryId, { note });
+            await patchInquiry(inquiryId, {
+                note,
+                channel: channelSelect?.value || 'note',
+                direction: directionSelect?.value || 'internal',
+                subject: subjectInput?.value.trim() || ''
+            });
         } catch (error) {
             alert(error.message);
             target.removeAttribute('disabled');

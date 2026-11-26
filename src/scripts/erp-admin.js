@@ -36,7 +36,7 @@ async function bootTab(tab) {
     if (tab === 'products') { loadSuppliersForSelect(); loadProducts(); }
     if (tab === 'suppliers') { loadSuppliers(); }
     if (tab === 'rates') { loadFxRates(); loadFreightRates(); }
-    if (tab === 'orders') { await loadProductsForOrderLines(); await loadOrderCustomers(); loadOrders(); addOrderLine(); }
+    if (tab === 'orders') { await loadProductsForOrderLines(); await loadOrderCustomers(); loadOrders(); addOrderLine(); loadQuoteUsdToCnyRate(); syncQuoteChargesVisibility(''); }
     if (tab === 'erpDashboard') { loadErpDashboard(); }
 }
 
@@ -997,6 +997,15 @@ async function loadProductsForOrderLines() {
     orderProducts = allProducts;
 }
 
+// 规格输入框预填模板：报价时人工填写，方便直接改不用重头写。
+const SPEC_TEMPLATE = 'Material: ; Size: ; Color: ';
+
+// 判断规格是否只是空模板（只含标签和分隔符、无实际内容），提交时视为空。
+function isBlankSpec(spec) {
+    if (!spec) return true;
+    return String(spec).replace(/Material|Size|Color|材质|尺寸|颜色/gi, '').replace(/[:：;；,，、\s]/g, '').length === 0;
+}
+
 function addOrderLine(initial = {}) {
     orderLineCount += 1;
     const idx = orderLineCount;
@@ -1011,9 +1020,12 @@ function addOrderLine(initial = {}) {
         </select>
         <input type="number" min="1" step="1" placeholder="数量" data-line-qty="${idx}" value="${escapeHtml(initial.qty || '')}">
         <input type="number" min="0" step="0.01" placeholder="单价" data-line-price="${idx}" value="${escapeHtml(initial.unitPrice || '')}">
+        <span class="line-unit-cost" data-line-unit-cost="${idx}"></span>
+        <input type="text" placeholder="规格（材质/尺寸/颜色）" data-line-spec="${idx}" value="${escapeHtml(initial.spec || SPEC_TEMPLATE)}">
         <button type="button" class="btn-compact btn-muted" data-remove-line="${idx}">移除</button>
     `;
     container.appendChild(row);
+    updateOrderTotalPreview();
 }
 
 document.getElementById('orderLinesContainer').addEventListener('input', updateOrderTotalPreview);
@@ -1026,28 +1038,61 @@ document.getElementById('orderLinesContainer').addEventListener('click', (event)
 });
 
 function updateOrderTotalPreview() {
+    const orderCurrency = (document.getElementById('orderCurrencyInput')?.value || 'USD').trim().toUpperCase() || 'USD';
+    const unitHeader = document.getElementById('unitPriceHeader');
+    if (unitHeader) unitHeader.textContent = `单价（${orderCurrency}）`;
     const rows = document.querySelectorAll('#orderLinesContainer .line-row');
-    let total = 0;
+    let subtotal = 0;
+    let totalQty = 0;
     rows.forEach((row) => {
         const idx = row.dataset.lineIndex;
         const qty = Number(document.querySelector(`[data-line-qty="${idx}"]`)?.value) || 0;
         const price = Number(document.querySelector(`[data-line-price="${idx}"]`)?.value) || 0;
-        total += qty * price;
+        subtotal += qty * price;
+        totalQty += qty;
     });
-    document.getElementById('orderTotalPreview').textContent = `预计总额：${fmtMoney(total)}`;
+    // 报价费用分两类：透明项（海运费/保险/目的港/关税）计入客户报价；内部项（拖车/报关/港杂/其他）仅内部核算。CNY 按最新汇率换算 USD。
+    const incoterm = document.getElementById('orderIncotermInput').value.trim().toUpperCase();
+    const sellerKeys = new Set(['other', ...(INCOTERM_SELLER_FREIGHT[incoterm] || [])]);
+    let transparentUsd = 0;
+    let internalUsd = 0;
+    FREIGHT_ITEMS.forEach((def) => {
+        if (!sellerKeys.has(def.key)) return;
+        const input = document.querySelector(`[data-quote-freight-key="${def.key}"]`);
+        const amt = input ? (Number(input.value) || 0) : 0;
+        if (amt <= 0) return;
+        const currencySel = document.querySelector(`[data-quote-freight-currency="${def.key}"]`);
+        const cur = currencySel ? currencySel.value : 'USD';
+        const usd = cur === 'CNY' && quoteUsdToCnyRate ? amt / quoteUsdToCnyRate : amt;
+        if (QUOTE_TRANSPARENT_KEYS.includes(def.key)) transparentUsd += usd;
+        else internalUsd += usd;
+    });
+    // 单件国内费用（按数量平均摊）：用于每个产品的单件价。
+    const unitInternal = totalQty > 0 ? internalUsd / totalQty : 0;
+    // 每个产品行单独计算「单个产品价格（含国内费用）」= 单价 + 摊到的单件国内费用，并同步人民币换算。
+    rows.forEach((row) => {
+        const idx = row.dataset.lineIndex;
+        const qty = Number(document.querySelector(`[data-line-qty="${idx}"]`)?.value) || 0;
+        const price = Number(document.querySelector(`[data-line-price="${idx}"]`)?.value) || 0;
+        const el = document.querySelector(`[data-line-unit-cost="${idx}"]`);
+        if (!el) return;
+        const unitCost = qty > 0 && price > 0 ? price + unitInternal : 0;
+        const unitCostCny = orderCurrency === 'USD' && quoteUsdToCnyRate && unitCost > 0 ? unitCost * quoteUsdToCnyRate : null;
+        el.innerHTML = unitCost > 0
+            ? `${Number(unitCost).toFixed(4)} ${orderCurrency}${unitCostCny ? `<br><span style="color:#64748b;">≈ ¥ ${fmtMoney(unitCostCny)}</span>` : ''}`
+            : '';
+        el.title = unitCost > 0 ? `单价 ${fmtMoney(price)} + 摊国内费用 ${fmtMoney(unitInternal)} ${orderCurrency}` : '';
+    });
+    // 客户预计总额 = 货值 + 计入报价费用；自己预计总额 = 客户预计总额 + 国内费用。
+    const customerTotal = subtotal + transparentUsd;
+    const selfTotal = customerTotal + internalUsd;
+    document.getElementById('orderTotalPreview').innerHTML =
+        `<span>客户预计总额：<strong>${fmtMoney(customerTotal)} ${orderCurrency}</strong></span>` +
+        `<span>自己预计总额（含国内费用）：<strong>${fmtMoney(selfTotal)} ${orderCurrency}</strong></span>`;
 }
 
+document.getElementById('orderCurrencyInput').addEventListener('change', updateOrderTotalPreview);
 document.getElementById('addOrderLineBtn').addEventListener('click', addOrderLine);
-
-const INCOTERM_NOTE_TEMPLATES = {
-    EXW: 'Trade term: EXW [Factory City], China. The quoted price excludes pickup, export customs clearance, and international freight. The buyer arranges collection and main carriage.',
-    FCA: 'Trade term: FCA [Named Place], China. The quoted price includes export customs clearance and delivery to the named carrier. Main carriage, insurance, and destination charges are for the buyer.',
-    FOB: 'Trade term: FOB [Port], China. The quoted price includes export customs clearance and loading on board. Ocean freight, insurance, and destination charges are for the buyer.',
-    CFR: 'Trade term: CFR [Destination Port]. The quoted price includes ocean freight to the named destination port. Insurance, import customs clearance, duties, and local charges are for the buyer.',
-    CIF: 'Trade term: CIF [Destination Port]. The quoted price includes ocean freight and marine insurance to the named destination port. Import customs clearance, duties, and local charges are for the buyer.',
-    DAP: 'Trade term: DAP [Named Place]. The quoted price includes delivery to the named destination. Import customs clearance, duties, taxes, and unloading are for the buyer unless otherwise agreed.',
-    DDP: 'Trade term: DDP [Named Place]. The quoted price includes delivery, import customs clearance, duties, and taxes to the named destination, subject to a confirmed delivery address and local import requirements.'
-};
 
 // 货代费用明细：标准费用项（'other' 始终卖方承担，可自由加）。
 const FREIGHT_ITEMS = [
@@ -1074,6 +1119,117 @@ const INCOTERM_SELLER_FREIGHT = {
 
 const FREIGHT_CURRENCIES = ['USD', 'CNY', 'EUR', 'GBP'];
 let currentSavedFreightItems = [];
+
+// 报价费用分两类：透明项（列给客户、计入对外报价合计）与内部项（仅内部核算）。
+const QUOTE_TRANSPARENT_KEYS = ['ocean_freight', 'insurance', 'destination_charges', 'duty'];
+
+// 报价阶段的海运费/保险费（货代报价）：按贸易条款决定是否显示并计入总额，
+// 币种可填 CNY，自动按最新汇率换算为 USD（订单币种）预览与提交。
+let quoteUsdToCnyRate = null;
+
+async function loadQuoteUsdToCnyRate() {
+    try {
+        const res = await apiFetch('/api/exchange-rates/latest?base=USD&quote=CNY');
+        if (res?.item && Number(res.item.rate)) quoteUsdToCnyRate = Number(res.item.rate);
+    } catch (_) {
+        quoteUsdToCnyRate = null;
+    }
+}
+
+// 按贸易条款渲染报价阶段的 8 项货代费用明细：卖方承担项可填，买方承担项灰显。
+function renderQuoteFreightItems(incoterm, savedItems, orderCurrency) {
+    const list = document.getElementById('quoteFreightItemsList');
+    if (!list) return;
+    const sellerKeys = new Set(['other', ...(INCOTERM_SELLER_FREIGHT[String(incoterm || '').trim().toUpperCase()] || [])]);
+    const byKey = new Map((savedItems || []).map((item) => [item.key, item]));
+    const currencies = [...new Set([orderCurrency, ...FREIGHT_CURRENCIES].filter(Boolean).map((c) => String(c).toUpperCase()))];
+    const hint = document.getElementById('quoteChargesHint');
+    if (hint) {
+        if (!incoterm) hint.textContent = '请先选择贸易条款';
+        else {
+            const transparent = (INCOTERM_SELLER_FREIGHT[incoterm] || []).filter((k) => QUOTE_TRANSPARENT_KEYS.includes(k))
+                .map((k) => (FREIGHT_ITEMS.find((d) => d.key === k) || {}).label).filter(Boolean);
+            hint.textContent = transparent.length ? `计入报价：${transparent.join('、')}` : '国内费用仅内部核算，不计入报价';
+        }
+    }
+    list.innerHTML = FREIGHT_ITEMS.map((def) => {
+        const isSeller = sellerKeys.has(def.key);
+        const saved = byKey.get(def.key) || {};
+        const currency = String(saved.currency || orderCurrency || 'USD').toUpperCase();
+        if (!isSeller) {
+            return `<div style="display:flex;align-items:center;gap:8px;padding:6px 10px;border:1px solid var(--border-color,#e5e7eb);border-radius:8px;background:var(--bg-light,#fafafa);opacity:.6;">
+                <span style="flex:1;min-width:0;">${escapeHtml(def.label)}</span>
+                <span style="font-size:12px;color:var(--text-gray,#6b7280);">买方承担</span>
+            </div>`;
+        }
+        const tag = QUOTE_TRANSPARENT_KEYS.includes(def.key) ? '计入报价' : '内部核算';
+        return `<div style="display:flex;align-items:center;gap:8px;padding:6px 10px;border:1px solid var(--border-color,#e5e7eb);border-radius:8px;">
+            <span style="flex:1;min-width:0;">${escapeHtml(def.label)}</span>
+            <span style="font-size:12px;color:#2e7d32;">${tag}</span>
+            <input type="number" min="0" step="0.01" data-quote-freight-key="${def.key}" placeholder="金额" value="${saved.amount ?? ''}" style="width:90px;">
+            <select data-quote-freight-currency="${def.key}" style="width:72px;">${currencies.map((c) => `<option value="${c}" ${c === currency ? 'selected' : ''}>${c}</option>`).join('')}</select>
+        </div>`;
+    }).join('');
+    updateQuoteChargesPreview();
+}
+
+function syncQuoteChargesVisibility(incoterm) {
+    const orderCurrency = document.getElementById('orderCurrencyInput')?.value?.trim().toUpperCase() || 'USD';
+    renderQuoteFreightItems(incoterm, [], orderCurrency);
+}
+
+function updateQuoteChargesPreview() {
+    const preview = document.getElementById('quoteChargesPreview');
+    if (!preview) return;
+    const incoterm = document.getElementById('orderIncotermInput').value.trim().toUpperCase();
+    const sellerKeys = new Set(['other', ...(INCOTERM_SELLER_FREIGHT[incoterm] || [])]);
+    let transparent = 0;
+    let internal = 0;
+    const transparentParts = [];
+    FREIGHT_ITEMS.forEach((def) => {
+        if (!sellerKeys.has(def.key)) return;
+        const input = document.querySelector(`[data-quote-freight-key="${def.key}"]`);
+        const amt = input ? (Number(input.value) || 0) : 0;
+        if (amt <= 0) return;
+        const currencySel = document.querySelector(`[data-quote-freight-currency="${def.key}"]`);
+        const cur = currencySel ? currencySel.value : 'USD';
+        const usd = cur === 'CNY' && quoteUsdToCnyRate ? amt / quoteUsdToCnyRate : amt;
+        if (QUOTE_TRANSPARENT_KEYS.includes(def.key)) {
+            transparent += usd;
+            transparentParts.push(`${def.label} USD ${fmtMoney(usd)}`);
+        } else {
+            internal += usd;
+        }
+    });
+    const parts = [];
+    if (transparentParts.length) parts.push(`计入报价：${transparentParts.join(' + ')}`);
+    if (internal > 0) parts.push(`内部核算：USD ${fmtMoney(internal)}`);
+    preview.textContent = parts.join(' · ');
+    updateOrderTotalPreview();
+}
+
+function collectQuoteFreightItems() {
+    const items = [];
+    FREIGHT_ITEMS.forEach((def) => {
+        const input = document.querySelector(`[data-quote-freight-key="${def.key}"]`);
+        if (!input) return;
+        const amount = Number(input.value);
+        if (!Number.isFinite(amount) || amount <= 0) return;
+        const currencySel = document.querySelector(`[data-quote-freight-currency="${def.key}"]`);
+        items.push({ key: def.key, amount, currency: currencySel ? currencySel.value : '' });
+    });
+    return items;
+}
+
+function collectQuoteCharges() {
+    return { quoteFreightItems: collectQuoteFreightItems() };
+}
+
+document.getElementById('orderIncotermInput').addEventListener('change', (event) => {
+    syncQuoteChargesVisibility(event.target.value);
+});
+document.getElementById('quoteFreightItemsList').addEventListener('input', updateQuoteChargesPreview);
+document.getElementById('quoteFreightItemsList').addEventListener('change', updateQuoteChargesPreview);
 
 // 按订单贸易条款渲染货代费用明细表：卖方承担项可填金额，买方承担项灰显。
 function renderFreightItems(incoterm, savedItems, orderCurrency) {
@@ -1131,16 +1287,6 @@ function updateFreightItemsTotal() {
 }
 
 document.getElementById('freightItemsList').addEventListener('input', updateFreightItemsTotal);
-
-document.getElementById('orderIncotermInput').addEventListener('change', (event) => {
-    const template = INCOTERM_NOTE_TEMPLATES[event.target.value];
-    if (!template) return;
-    const notes = document.getElementById('orderNotesInput');
-    const current = notes.value.trim();
-    const previousTemplate = Object.values(INCOTERM_NOTE_TEMPLATES).find((item) => current.includes(item));
-    const remainder = previousTemplate ? current.replace(previousTemplate, '').trim() : current;
-    notes.value = remainder ? `${template}\n\n${remainder}` : template;
-});
 
 let orderCustomers = [];
 let allOrderCustomers = [];
@@ -1282,12 +1428,6 @@ function updateOrderCustomerEmail() {
     if (!customer) return;
     document.getElementById('orderCurrencyInput').value = customer.defaultCurrency || 'USD';
     document.getElementById('orderIncotermInput').value = customer.defaultIncoterm || '';
-    const defaultNotes = [
-        customer.paymentTerms ? `付款条款：${customer.paymentTerms}` : '',
-        customer.defaultPort ? `目的港：${customer.defaultPort}` : '',
-        customer.shippingAddress ? `收货地址：${customer.shippingAddress}` : ''
-    ].filter(Boolean).join('\n');
-    if (defaultNotes) document.getElementById('orderNotesInput').value = defaultNotes;
 }
 
 function renderOrderCustomerFilter(selectedId) {
@@ -1337,7 +1477,9 @@ function collectOrderLines() {
         const productId = document.querySelector(`[data-line-product="${idx}"]`)?.value;
         const qty = Number(document.querySelector(`[data-line-qty="${idx}"]`)?.value);
         const unitPrice = Number(document.querySelector(`[data-line-price="${idx}"]`)?.value);
-        if (productId && qty > 0) lines.push({ productId, qty, unitPrice: unitPrice || 0 });
+        let spec = document.querySelector(`[data-line-spec="${idx}"]`)?.value?.trim() || '';
+        if (isBlankSpec(spec)) spec = '';
+        if (productId && qty > 0) lines.push({ productId, qty, unitPrice: unitPrice || 0, spec });
     });
     return lines;
 }
@@ -1353,7 +1495,7 @@ function resetOrderDraft() {
     document.getElementById('orderCurrencyInput').value = 'USD';
     document.getElementById('orderQuoteValidDaysInput').value = '30';
     document.getElementById('orderExpectedDeliveryInput').value = '';
-    document.getElementById('orderNotesInput').value = '';
+    syncQuoteChargesVisibility('');
     addOrderLine();
     updateOrderTotalPreview();
 }
@@ -1371,7 +1513,7 @@ document.getElementById('createOrderBtn').addEventListener('click', async () => 
         incoterm: document.getElementById('orderIncotermInput').value.trim(),
         quoteValidDays: Number(document.getElementById('orderQuoteValidDaysInput').value) || 30,
         expectedDeliveryDate: document.getElementById('orderExpectedDeliveryInput').value,
-        notes: document.getElementById('orderNotesInput').value.trim(),
+        ...collectQuoteCharges(),
         lines
     };
     try {
@@ -1564,8 +1706,15 @@ async function viewOrder(orderId) {
         const res = await apiFetch(`/api/orders/${orderId}`);
         const order = res.item;
         document.getElementById('orderDetailTitle').textContent = `报价 / 订单 ${order.orderNo}`;
+        const cnyTotal = order.currency === 'USD' && Number(order.quoteExchangeRate)
+            ? `（≈ ¥ ${fmtMoney(Number(order.totalAmount) * Number(order.quoteExchangeRate))}）` : '';
+        const quoteItems = order.quoteFreightItems || [];
+        const transparentTotal = quoteItems.reduce((sum, it) => QUOTE_TRANSPARENT_KEYS.includes(it.key) ? sum + (Number(it.amount) || 0) : sum, 0);
+        const internalTotal = quoteItems.reduce((sum, it) => QUOTE_TRANSPARENT_KEYS.includes(it.key) ? sum : sum + (Number(it.amount) || 0), 0);
+        const chargeSummary = transparentTotal > 0
+            ? ` | 计入费用 ${fmtMoney(transparentTotal)}${internalTotal > 0 ? `（内部核算 ${fmtMoney(internalTotal)}）` : ''}` : '';
         document.getElementById('orderDetailMeta').textContent =
-            `${order.inquiryIds?.length ? `来源询盘：${order.inquiryIds.length === 1 ? compactInquiryRef(order.inquiryIds[0]) : `${order.inquiryIds.length} 条`} | ` : ''}状态：${orderStatusLabel[order.status] || order.status} | 币种：${order.currency} | 总额：${fmtMoney(order.totalAmount)} | 行数：${order.lines.length}`;
+            `${order.inquiryIds?.length ? `来源询盘：${order.inquiryIds.length === 1 ? compactInquiryRef(order.inquiryIds[0]) : `${order.inquiryIds.length} 条`} | ` : ''}状态：${orderStatusLabel[order.status] || order.status} | 币种：${order.currency} | 总额：${fmtMoney(order.totalAmount)}${cnyTotal}${chargeSummary} | 行数：${order.lines.length}`;
 
         renderRateDeviation(order);
 

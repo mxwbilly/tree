@@ -87,6 +87,9 @@ function normalizeOrder(row) {
     incoterm: row.incoterm || '',
     depositStatus: row.deposit_status,
     totalAmount: row.total_amount,
+    quoteFreightAmount: row.quote_freight_amount === null || row.quote_freight_amount === undefined ? null : Number(row.quote_freight_amount),
+    quoteInsuranceAmount: row.quote_insurance_amount === null || row.quote_insurance_amount === undefined ? null : Number(row.quote_insurance_amount),
+    quoteFreightItems: parseJson(row.quote_freight_items, []),
     notes: row.notes || '',
     quoteValidDays: Number(row.quote_valid_days ?? 30),
     quoteValidUntil: row.quote_valid_until || '',
@@ -238,6 +241,62 @@ function computeTotal(lines) {
   }, 0);
 }
 
+// 报价阶段费用明细：8 项货代费用按贸易条款分类。
+// 透明项（列给客户、计入对外报价合计 total_amount）：ocean_freight/insurance/destination_charges/duty。
+// 内部项（仅内部核算，不列给客户、不计入 total_amount）：trucking/customs_clearance/port_charges/other。
+const QUOTE_TRANSPARENT_KEYS = ['ocean_freight', 'insurance', 'destination_charges', 'duty'];
+
+// 报价阶段费用：把 8 项明细中卖方承担的部分，按透明/内部分类，并把非订单币种（如 CNY）
+// 换算为订单币种。CNY→订单币种优先用「订单币种→CNY」当日汇率取倒数（与锁定汇率同一基准），避免引入偏差。
+async function computeQuoteCharges(env, { orderCurrency, incoterm, items }) {
+  const sellerKeys = new Set(INCOTERM_SELLER_FREIGHT[String(incoterm || '').trim().toUpperCase()] || []);
+  const today = nowIso().slice(0, 10);
+  let ccyToCnyRate = null;
+
+  async function toOrderCurrency(amount, currency) {
+    const amt = Number(amount);
+    if (!Number.isFinite(amt) || amt <= 0) return 0;
+    const cur = String(currency || orderCurrency).trim().toUpperCase();
+    if (cur === orderCurrency) return Math.round(amt * 100) / 100;
+    if (orderCurrency !== 'CNY' && cur === 'CNY') {
+      if (ccyToCnyRate === null) {
+        const rate = await getLatestExchangeRate(env, orderCurrency, 'CNY', today);
+        ccyToCnyRate = rate && Number(rate.rate) ? Number(rate.rate) : 0;
+      }
+      if (ccyToCnyRate) return Math.round((amt / ccyToCnyRate) * 100) / 100;
+    }
+    const rate = await getLatestExchangeRate(env, cur, orderCurrency, today);
+    return rate && Number(rate.rate) ? Math.round((amt * rate.rate) * 100) / 100 : 0;
+  }
+
+  const normalized = normalizeFreightItems(items);
+  let transparent = 0;
+  let internal = 0;
+  const amounts = { ocean_freight: 0, insurance: 0, destination_charges: 0, duty: 0 };
+  const sellerItems = [];
+  for (const item of normalized) {
+    // other 恒视为卖方承担；其余需在卖方承担列表中，买方承担项不参与。
+    if (!sellerKeys.has(item.key) && item.key !== 'other') continue;
+    const converted = await toOrderCurrency(item.amount, item.currency);
+    if (converted > 0) sellerItems.push({ key: item.key, amount: converted, currency: orderCurrency });
+    if (QUOTE_TRANSPARENT_KEYS.includes(item.key)) {
+      transparent += converted;
+      amounts[item.key] = converted;
+    } else {
+      internal += converted;
+    }
+  }
+  return {
+    items: sellerItems,
+    transparent: Math.round(transparent * 100) / 100,
+    internal: Math.round(internal * 100) / 100,
+    oceanFreight: Math.round(amounts.ocean_freight * 100) / 100,
+    insurance: Math.round(amounts.insurance * 100) / 100,
+    destinationCharges: Math.round(amounts.destination_charges * 100) / 100,
+    duty: Math.round(amounts.duty * 100) / 100
+  };
+}
+
 function freezeSeller(company) {
   return {
     name: String(company?.name || ''),
@@ -304,6 +363,7 @@ async function buildDocumentSnapshot(env, { order, customer, type, lines, notes 
     productId: line.productId,
     qty: Number(line.qty) || 0,
     unitPrice: Number(line.unitPrice) || 0,
+    spec: String(line.spec || '').trim(),
     product: freezeProduct(products.get(line.productId), line.productId)
   }));
   const shipping = parseJson(order.shipping_json, {});
@@ -330,8 +390,24 @@ async function buildDocumentSnapshot(env, { order, customer, type, lines, notes 
     }
   }
 
+  // 报价费用分项（订单币种）：货值小计 + 透明项（海运费/保险/目的港费用/关税）。
+  // 内部项（拖车/报关/港杂/其他）仅内部核算，不计入 total_amount、不列给客户。
+  const subtotal = Math.round(computeTotal(liveLines) * 100) / 100;
+  const freightAmount = Number(order.quote_freight_amount || 0);
+  const insuranceAmount = Number(order.quote_insurance_amount || 0);
+  const grandTotal = Math.round(Number(order.total_amount || 0) * 100) / 100;
+  const quoteFreightItems = parseJson(order.quote_freight_items, []);
+  const amountOf = (key) => {
+    const item = quoteFreightItems.find((it) => it.key === key);
+    return item ? Number(item.amount) || 0 : 0;
+  };
+  const destinationCharges = amountOf('destination_charges');
+  const duty = amountOf('duty');
+  const internalCharges = Math.round(quoteFreightItems.reduce((sum, it) =>
+    QUOTE_TRANSPARENT_KEYS.includes(it.key) ? sum : sum + (Number(it.amount) || 0), 0) * 100) / 100;
+
   return {
-    snapshotVersion: 3,
+    snapshotVersion: 5,
     seller: freezeSeller(await getConfiguredCompanyInfo(env)),
     buyer: freezeBuyer(customer),
     order: {
@@ -345,7 +421,15 @@ async function buildDocumentSnapshot(env, { order, customer, type, lines, notes 
     lines: frozenLines,
     currency: String(order.currency || ''),
     incoterm: String(order.incoterm || ''),
-    totalAmount: Number(order.total_amount || 0),
+    subtotal,
+    freightAmount: freightAmount > 0 ? Math.round(freightAmount * 100) / 100 : null,
+    insuranceAmount: insuranceAmount > 0 ? Math.round(insuranceAmount * 100) / 100 : null,
+    destinationCharges: destinationCharges > 0 ? Math.round(destinationCharges * 100) / 100 : null,
+    duty: duty > 0 ? Math.round(duty * 100) / 100 : null,
+    internalCharges,
+    quoteFreightItems,
+    grandTotal,
+    totalAmount: grandTotal,
     quoteValidityDays: validDays,
     quoteValidUntil: validUntil,
     exchangeRate,
@@ -517,7 +601,15 @@ async function handleCreateOrder(request, env, auth) {
 
   const id = newId('so');
   const currentLinesJson = JSON.stringify(lines);
-  const totalAmount = computeTotal(lines);
+  const subtotal = computeTotal(lines);
+  const charges = await computeQuoteCharges(env, {
+    orderCurrency: currency,
+    incoterm: String(body.incoterm || '').trim(),
+    items: body.quoteFreightItems || body.freightItems || []
+  });
+  // 对外报价总额 = 货值小计 + 卖方承担的透明项（海运费/保险/目的港费用/关税）。
+  // 内部项（拖车/报关/港杂/其他）不计入 total_amount，仅存明细用于内部核算。
+  const totalAmount = Math.round((subtotal + charges.transparent) * 100) / 100;
   const quoteValidDays = Number.isFinite(Number(body.quoteValidDays)) && Number(body.quoteValidDays) > 0
     ? Math.round(Number(body.quoteValidDays))
     : 30;
@@ -526,6 +618,9 @@ async function handleCreateOrder(request, env, auth) {
     currency,
     incoterm: String(body.incoterm || '').trim(),
     total_amount: totalAmount,
+    quote_freight_amount: charges.oceanFreight > 0 ? charges.oceanFreight : null,
+    quote_insurance_amount: charges.insurance > 0 ? charges.insurance : null,
+    quote_freight_items: charges.items.length ? JSON.stringify(charges.items) : null,
     shipping_json: '{}',
     expected_delivery_date: fulfillment.expectedDeliveryDate,
     estimated_shipment_date: fulfillment.estimatedShipmentDate,
@@ -548,12 +643,15 @@ async function handleCreateOrder(request, env, auth) {
   // must never exist without at least one document snapshot.
   const statements = [
     env.DB.prepare(`
-      INSERT INTO sales_orders (id, order_no, customer_id, status, currency, current_lines_json, expected_delivery_date, estimated_shipment_date, actual_shipment_date, production_status, incoterm, deposit_status, total_amount, notes, quote_valid_days, quote_valid_until, quote_exchange_rate, quote_exchange_rate_date, created_by, created_at, updated_at)
-      VALUES (?, ?, ?, 'quoted', ?, ?, ?, ?, ?, ?, ?, 'unpaid', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO sales_orders (id, order_no, customer_id, status, currency, current_lines_json, expected_delivery_date, estimated_shipment_date, actual_shipment_date, production_status, incoterm, deposit_status, total_amount, quote_freight_amount, quote_insurance_amount, quote_freight_items, notes, quote_valid_days, quote_valid_until, quote_exchange_rate, quote_exchange_rate_date, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, 'quoted', ?, ?, ?, ?, ?, ?, ?, 'unpaid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
       id, orderNo, body.customerId, currency, currentLinesJson,
       fulfillment.expectedDeliveryDate || null, fulfillment.estimatedShipmentDate || null, fulfillment.actualShipmentDate || null, fulfillment.productionStatus,
-      String(body.incoterm || '').trim(), totalAmount, String(body.notes || '').trim(), quoteValidDays,
+      String(body.incoterm || '').trim(), totalAmount,
+      charges.oceanFreight > 0 ? charges.oceanFreight : null, charges.insurance > 0 ? charges.insurance : null,
+      charges.items.length ? JSON.stringify(charges.items) : null,
+      String(body.notes || '').trim(), quoteValidDays,
       quoteSnapshot.quoteValidUntil || null, quoteSnapshot.exchangeRate || null, quoteSnapshot.exchangeRateDate || null,
       auth.sub, now, now
     ),
@@ -646,7 +744,15 @@ async function handleUpdateOrder(request, env, id) {
   const nextLines = Array.isArray(body.lines) ? body.lines : parseJson(existing.current_lines_json, []);
   const nextIncoterm = typeof body.incoterm === 'string' ? body.incoterm.trim() : existing.incoterm;
   const nextNotes = typeof body.notes === 'string' ? body.notes.trim() : existing.notes;
-  const totalAmount = computeTotal(nextLines);
+  const orderCurrency = String(existing.currency || 'USD').trim().toUpperCase();
+  const subtotal = computeTotal(nextLines);
+  // 未提供时沿用已保存的报价费用明细，提供新值则按贸易条款+汇率重新换算。
+  const charges = await computeQuoteCharges(env, {
+    orderCurrency,
+    incoterm: nextIncoterm,
+    items: body.quoteFreightItems !== undefined ? body.quoteFreightItems : parseJson(existing.quote_freight_items, [])
+  });
+  const totalAmount = Math.round((subtotal + charges.transparent) * 100) / 100;
   // 报价有效期天数（仅报价草稿阶段可改，正整数）。
   const nextValidDays = body.quoteValidDays !== undefined && body.quoteValidDays !== null
     ? Number(body.quoteValidDays)
@@ -655,9 +761,14 @@ async function handleUpdateOrder(request, env, id) {
 
   await env.DB.prepare(`
     UPDATE sales_orders
-    SET current_lines_json = ?, incoterm = ?, notes = ?, total_amount = ?, quote_valid_days = ?, updated_at = ?
+    SET current_lines_json = ?, incoterm = ?, notes = ?, total_amount = ?, quote_freight_amount = ?, quote_insurance_amount = ?, quote_freight_items = ?, quote_valid_days = ?, updated_at = ?
     WHERE id = ?
-  `).bind(JSON.stringify(nextLines), nextIncoterm, nextNotes, totalAmount, validDays, nowIso(), id).run();
+  `).bind(
+    JSON.stringify(nextLines), nextIncoterm, nextNotes, totalAmount,
+    charges.oceanFreight > 0 ? charges.oceanFreight : null, charges.insurance > 0 ? charges.insurance : null,
+    charges.items.length ? JSON.stringify(charges.items) : null,
+    validDays, nowIso(), id
+  ).run();
 
   return handleOrderDetail(env, id);
 }

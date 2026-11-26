@@ -941,7 +941,21 @@ async function handlePatchInquiry(request, env, auth, inquiryId) {
     changed = true;
   }
   if (typeof body.note === 'string' && body.note.trim()) {
-    inquiry.timeline.push({ at: nowIso(), type: 'note', actorId: auth.sub, note: body.note.trim().slice(0, 1000) });
+    const allowedChannels = new Set(['note', 'email', 'whatsapp', 'phone']);
+    const allowedDirections = new Set(['internal', 'out', 'in']);
+    const channel = allowedChannels.has(body.channel) ? body.channel : 'note';
+    const entry = {
+      at: nowIso(),
+      type: channel === 'note' ? 'note' : 'message',
+      channel,
+      direction: allowedDirections.has(body.direction) ? body.direction : 'internal',
+      actorId: auth.sub,
+      note: body.note.trim().slice(0, 1000)
+    };
+    if (typeof body.subject === 'string' && body.subject.trim()) {
+      entry.subject = body.subject.trim().slice(0, 300);
+    }
+    inquiry.timeline.push(entry);
     changed = true;
   }
   if (!changed) return json({ ok: false, error: 'No updatable fields provided.' }, { status: 400 });
