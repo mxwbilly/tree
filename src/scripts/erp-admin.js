@@ -998,12 +998,12 @@ async function loadProductsForOrderLines() {
 }
 
 // 规格输入框预填模板：报价时人工填写，方便直接改不用重头写。
-const SPEC_TEMPLATE = 'Material: ; Size: ; Color: ';
+const SPEC_TEMPLATE = 'Material 材质: PP / ABS / Ceramic ; Size 尺寸: ø14×15 cm ; Color 颜色: White / Grey / Sage Green / Beige / Black ; Finish 表面处理: Matte / Gloss / Textured ; Drainage 排水: Self-watering / Hole ; Packaging 包装: Polybag / Gift box / Carton';
 
 // 判断规格是否只是空模板（只含标签和分隔符、无实际内容），提交时视为空。
 function isBlankSpec(spec) {
     if (!spec) return true;
-    return String(spec).replace(/Material|Size|Color|材质|尺寸|颜色/gi, '').replace(/[:：;；,，、\s]/g, '').length === 0;
+    return String(spec).replace(/Material|Size|Color|Finish|Drainage|Packaging|材质|尺寸|颜色|表面处理|排水|包装/gi, '').replace(/[:：;；,，、\/\s]/g, '').length === 0;
 }
 
 function addOrderLine(initial = {}) {
@@ -1021,7 +1021,7 @@ function addOrderLine(initial = {}) {
         <input type="number" min="1" step="1" placeholder="数量" data-line-qty="${idx}" value="${escapeHtml(initial.qty || '')}">
         <input type="number" min="0" step="0.01" placeholder="单价" data-line-price="${idx}" value="${escapeHtml(initial.unitPrice || '')}">
         <span class="line-unit-cost" data-line-unit-cost="${idx}"></span>
-        <input type="text" placeholder="规格（材质/尺寸/颜色）" data-line-spec="${idx}" value="${escapeHtml(initial.spec || SPEC_TEMPLATE)}">
+        <input type="text" placeholder="规格（材质/尺寸/颜色/表面处理/排水/包装）" data-line-spec="${idx}" value="${escapeHtml(initial.spec || SPEC_TEMPLATE)}">
         <button type="button" class="btn-compact btn-muted" data-remove-line="${idx}">移除</button>
     `;
     container.appendChild(row);
