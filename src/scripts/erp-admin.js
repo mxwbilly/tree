@@ -1006,6 +1006,19 @@ function isBlankSpec(spec) {
     return String(spec).replace(/Material|Size|Color|Finish|Drainage|Packaging|材质|尺寸|颜色|表面处理|排水|包装/gi, '').replace(/[:：;；,，、\/\s]/g, '').length === 0;
 }
 
+// 剥离规格里的中文字符与全角标点，保证发客户的报价单 Specification 列为纯英文。
+// 例：'Material 材质: Ceramic 陶瓷 ; Color 颜色: White 白' → 'Material: Ceramic ; Color: White'
+function stripSpecChinese(spec) {
+    return String(spec || '')
+        .replace(/[\u4e00-\u9fa5]+/g, '')
+        .replace(/：/g, ':')
+        .replace(/；/g, ';')
+        .replace(/[，、]/g, ',')
+        .replace(/\s+/g, ' ')
+        .replace(/\s*([:;,])\s*/g, '$1 ')
+        .trim();
+}
+
 function addOrderLine(initial = {}) {
     orderLineCount += 1;
     const idx = orderLineCount;
@@ -1478,6 +1491,7 @@ function collectOrderLines() {
         const qty = Number(document.querySelector(`[data-line-qty="${idx}"]`)?.value);
         const unitPrice = Number(document.querySelector(`[data-line-price="${idx}"]`)?.value);
         let spec = document.querySelector(`[data-line-spec="${idx}"]`)?.value?.trim() || '';
+        spec = stripSpecChinese(spec);
         if (isBlankSpec(spec)) spec = '';
         if (productId && qty > 0) lines.push({ productId, qty, unitPrice: unitPrice || 0, spec });
     });
