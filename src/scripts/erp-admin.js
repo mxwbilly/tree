@@ -1109,7 +1109,7 @@ document.getElementById('addOrderLineBtn').addEventListener('click', addOrderLin
 
 // 货代费用明细：标准费用项（'other' 始终卖方承担，可自由加）。
 const FREIGHT_ITEMS = [
-    { key: 'trucking', label: '拖车费' },
+    { key: 'trucking', label: '拖/装车' },
     { key: 'customs_clearance', label: '报关费' },
     { key: 'port_charges', label: '港杂费' },
     { key: 'ocean_freight', label: '海运费' },
